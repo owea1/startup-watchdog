@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- This page is not allowed to contact the internet. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Startup Watchdog</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f3f5f4; --panel: #ffffff; --ink: #17211e; --soft: #55645f; --line: #d7dedb;
+  --accent: #0b6b57; --on-accent: #ffffff; --note: #8a4b00; --note-bg: #fdf1df;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111816; --panel: #1a2320; --ink: #e8eeeb; --soft: #a3b1ac; --line: #303c38;
+    --accent: #67cfb4; --on-accent: #0c1a16; --note: #f0bd7a; --note-bg: #33281a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+main { max-width: 1000px; margin: 0 auto; padding: 32px 20px 80px; }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; font-weight: 600; }
+h2 { font-size: 20px; margin: 0 0 12px; font-weight: 600; }
+h3 { font-size: 16px; margin: 20px 0 6px; font-weight: 600; }
+p { margin: 0 0 8px; }
+.soft { color: var(--soft); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; margin: 24px 0; }
+.panel > :last-child { margin-bottom: 0; }
+.problem { background: var(--note-bg); color: var(--note); border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+
+.tools { position: sticky; top: 0; background: var(--bg); padding: 12px 0; z-index: 1; border-bottom: 1px solid var(--line); }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
+input[type="search"] { font: inherit; flex: 1 1 240px; min-width: 0; padding: 8px 12px; border: 1px solid var(--soft); border-radius: 8px; background: var(--panel); color: var(--ink); }
+input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; vertical-align: -2px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+#count { margin: 14px 0 6px; }
+details { border-bottom: 1px solid var(--line); }
+summary { cursor: pointer; padding: 12px 4px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 220px); gap: 2px 20px; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary:hover .name { text-decoration: underline; }
+.name { font-weight: 600; overflow-wrap: anywhere; }
+.text { grid-column: 1; overflow-wrap: anywhere; }
+.side { grid-column: 2; grid-row: 1 / span 4; color: var(--soft); font-size: 14px; overflow-wrap: anywhere; }
+.side span { display: block; }
+.flag { grid-column: 1; color: var(--note); font-size: 14px; }
+.check { grid-column: 1; justify-self: start; font-size: 14px; color: var(--accent); }
+.more { padding: 0 4px 16px; }
+dl { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 14px; }
+dt { color: var(--soft); }
+dd { margin: 0; overflow-wrap: anywhere; }
+code { font: 13px/1.5 Consolas, ui-monospace, monospace; }
+.more ul { background: var(--note-bg); color: var(--note); border-radius: 8px; padding: 10px 14px 10px 30px; margin: 0 0 12px; font-size: 14px; }
+@media (max-width: 620px) {
+  summary { grid-template-columns: minmax(0, 1fr); }
+  .side { grid-column: 1; grid-row: auto; }
+  .side span { display: inline; }
+  .side span + span::before { content: ", "; }
+  dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  dd { margin-bottom: 8px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>What runs on <span id="computer">this PC</span></h1>
+  <p class="soft" id="when"></p>
+  <div id="problems"></div>
+  <section class="panel" id="changes"></section>
+  <h2>Everything found</h2>
+  <div class="tools">
+    <div class="tabs" id="tabs"></div>
+    <div class="filters">
+      <input type="search" id="search" placeholder="Search names, publishers or locations" aria-label="Search">
+      <label><input type="checkbox" id="hide"> Hide items signed by Microsoft</label>
+      <label><input type="checkbox" id="noted"> Only items with a note</label>
+    </div>
+  </div>
+  <p class="soft" id="count" aria-live="polite"></p>
+  <div id="list"></div>
+</main>
+<script>
+"use strict";
+const data = /*DATA*/null;
+
+const kinds = {
+  startup: ["Startup", "Startup item"], service: ["Services", "Service"],
+  task: ["Scheduled tasks", "Scheduled task"], process: ["Running now", "Running program"]
+};
+const sources = {
+  list: "This tool's own list", own: "The item's own description",
+  file: "The file's own label", unknown: ""
+};
+const signatures = {
+  signed: "Yes, and it checks out", unsigned: "No", package: "Installed as a Microsoft Store style package",
+  altered: "Yes, but the file changed after signing", untrusted: "Yes, but Windows does not trust it",
+  unknown: "Could not be checked"
+};
+const $ = id => document.getElementById(id);
+
+// Text always goes in as text, never as HTML, because names come from other programs.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function row(entry, before) {
+  const box = el("details");
+  const head = el("summary");
+  head.append(el("span", "name", entry.name));
+  const side = el("span", "side");
+  side.append(el("span", "", entry.state), el("span", "", entry.publisher || "Publisher unknown"));
+  head.append(side);
+  head.append(el("span", entry.text ? "text" : "text soft", entry.text || "Unknown. No description was found."));
+  if (entry.notes.length) head.append(el("span", "flag", entry.notes.length === 1 ? "1 note" : entry.notes.length + " notes"));
+  if (/^[0-9a-f]{64}$/i.test(entry.hash)) {
+    const link = el("a", "check", "Look up on VirusTotal");
+    link.href = "https://www.virustotal.com/gui/file/" + entry.hash.toLowerCase();
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.title = "Opens virustotal.com and looks up this file's fingerprint. The file is not uploaded.";
+    head.append(link);
+  }
+  box.append(head);
+  // Details are built only when opened, which keeps long lists quick.
+  box.addEventListener("toggle", () => {
+    if (box.open && box.children.length === 1) box.append(more(entry, before));
+  });
+  return box;
+}
+
+function more(entry, before) {
+  const box = el("div", "more");
+  if (entry.notes.length) {
+    const list = el("ul");
+    entry.notes.forEach(note => list.append(el("li", "", note)));
+    box.append(list);
+  }
+  const facts = el("dl");
+  const add = (label, value, isCode) => {
+    if (!value) return;
+    const cell = el("dd");
+    cell.append(isCode ? el("code", "", value) : value);
+    facts.append(el("dt", "", label), cell);
+  };
+  if (before) {
+    if (before.oldState !== entry.state) add("State before", before.oldState);
+    if (before.oldCommand !== entry.command) add("Command before", before.oldCommand, true);
+    if (before.oldPath !== entry.path) add("Location before", before.oldPath, true);
+  }
+  add("Type", kinds[entry.kind][1]);
+  add("State", entry.state);
+  add("Location", entry.path, true);
+  add("Full command", entry.command, true);
+  add("Set up in", entry.where);
+  add("Details", entry.extra);
+  add("Internal name", entry.id);
+  add("Publisher", entry.publisher);
+  if (entry.path) add("Signed", signatures[entry.signature]);
+  add("Fingerprint (SHA-256)", entry.hash, true);
+  add("Explained by", sources[entry.source]);
+  box.append(facts);
+  return box;
+}
+
+function showChanges() {
+  const box = $("changes");
+  if (!data.previous) {
+    box.append(el("h2", "", "This is your first run"));
+    box.append(el("p", "", "Everything below is now remembered. Run this again later, and anything new, changed or gone will be listed here."));
+    return;
+  }
+  const total = data.added.length + data.changed.length + data.removed.length;
+  box.append(el("h2", "", total
+    ? `${total} ${total === 1 ? "change" : "changes"} since ${data.previous}`
+    : `Nothing changed since ${data.previous}`));
+  if (!total) box.append(el("p", "", "No startup items, services or scheduled tasks were added, changed or removed."));
+  if (data.added.length) {
+    box.append(el("h3", "", "New"));
+    data.added.forEach(i => box.append(row(data.entries[i])));
+  }
+  if (data.changed.length) {
+    box.append(el("h3", "", "Changed"));
+    data.changed.forEach(c => box.append(row(data.entries[c.index], c)));
+  }
+  if (data.removed.length) {
+    box.append(el("h3", "", "Gone"));
+    data.removed.forEach(item => box.append(el("p", "", `${item.name} (${kinds[item.kind][1].toLowerCase()})`)));
+  }
+  if (data.firstSeen.length) {
+    const box2 = el("details");
+    const head = el("summary");
+    head.append(el("span", "name", `Programs seen running for the first time: ${data.firstSeen.length}`));
+    head.append(el("span", "text soft", "Often just something you opened. Select to list them."));
+    box2.append(head);
+    data.firstSeen.forEach(i => box2.append(row(data.entries[i])));
+    box.append(box2);
+  }
+}
+
+let tab = "startup";
+function showTabs() {
+  const names = [...Object.keys(kinds).map(k => [k, kinds[k][0]]), ["all", "All"]];
+  names.forEach(([key, label]) => {
+    const n = key === "all" ? data.entries.length : data.entries.filter(e => e.kind === key).length;
+    const button = el("button", "", `${label} ${n}`);
+    button.type = "button";
+    button.setAttribute("aria-pressed", key === tab);
+    button.addEventListener("click", () => {
+      tab = key;
+      for (const other of $("tabs").children) other.setAttribute("aria-pressed", other === button);
+      showList();
+    });
+    $("tabs").append(button);
+  });
+}
+
+function showList() {
+  const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = data.entries.filter(entry => {
+    if (tab !== "all" && entry.kind !== tab) return false;
+    if ($("hide").checked && entry.microsoft) return false;
+    if ($("noted").checked && !entry.notes.length) return false;
+    const text = [entry.name, entry.id, entry.text, entry.publisher, entry.path, entry.command, entry.where].join(" ").toLowerCase();
+    return words.every(word => text.includes(word));
+  }).sort((a, b) => a.name.localeCompare(b.name));
+  $("count").textContent = found.length
+    ? `Showing ${found.length}. Select one for its location and details.`
+    : "Nothing matches. Try another tab, or clear the search and filters.";
+  $("list").replaceChildren(...found.map(entry => row(entry)));
+}
+
+if (!data) {
+  $("when").textContent = "This is the empty template. Double-click Run.cmd to create a report.";
+} else {
+  $("computer").textContent = data.computer;
+  document.title = `Startup Watchdog: ${data.computer}`;
+  $("when").textContent = `Checked ${data.generated}. ` + (data.admin
+    ? "Run as administrator, so all items should be visible."
+    : "Run without administrator rights, so Windows may hide some tasks and locations.");
+  data.problems.forEach(text => $("problems").append(el("p", "problem", text)));
+  showChanges();
+  showTabs();
+  ["search", "hide", "noted"].forEach(id => $(id).addEventListener("input", showList));
+  showList();
+}
+</script>
+</body>
+</html>
